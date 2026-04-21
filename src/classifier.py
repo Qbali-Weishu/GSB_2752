@@ -11,7 +11,9 @@ try:
 except ImportError:
     HAS_YAML = False
 
-from .config import DEFAULT_KEYWORD_RULES, get_config_path
+from .config_manager import get_config, get_logger
+
+logger = get_logger('doc_indexer.classifier')
 
 
 STOP_WORDS = {
@@ -81,77 +83,98 @@ class NaiveBayesClassifier:
         self.total_words_per_class = defaultdict(int)
         
     def train(self, documents: List[Dict[str, List[str]]], labels: List[str]):
-        for doc, label in zip(documents, labels):
-            words = doc.get('words', [])
-            self.class_priors[label] = self.class_priors.get(label, 0) + 1
+        try:
+            for doc, label in zip(documents, labels):
+                words = doc.get('words', [])
+                self.class_priors[label] = self.class_priors.get(label, 0) + 1
+                
+                for word in words:
+                    self.word_counts[label][word] += 1
+                    self.vocabularies.add(word)
+                    self.total_words_per_class[label] += 1
             
-            for word in words:
-                self.word_counts[label][word] += 1
-                self.vocabularies.add(word)
-                self.total_words_per_class[label] += 1
-        
-        total_docs = len(documents)
-        for label in self.class_priors:
-            self.class_priors[label] = self.class_priors[label] / total_docs
+            total_docs = len(documents)
+            for label in self.class_priors:
+                self.class_priors[label] = self.class_priors[label] / total_docs
+            
+            logger.info(f"朴素贝叶斯分类器训练完成: {len(self.class_priors)} 个分类, {len(self.vocabularies)} 个词汇")
+        except Exception as e:
+            logger.error(f"训练朴素贝叶斯分类器失败: {str(e)}")
+            raise
     
     def predict(self, document: Dict[str, List[str]]) -> Tuple[str, Dict[str, float]]:
-        words = document.get('words', [])
-        class_scores = {}
-        
-        vocab_size = len(self.vocabularies)
-        
-        for label in self.class_priors:
-            score = math.log(self.class_priors[label])
+        try:
+            words = document.get('words', [])
+            class_scores = {}
             
-            for word in words:
-                word_count = self.word_counts[label].get(word, 0)
-                total_words = self.total_words_per_class[label]
+            vocab_size = len(self.vocabularies)
+            
+            for label in self.class_priors:
+                score = math.log(self.class_priors[label])
                 
-                smoothed_prob = (word_count + self.smoothing) / (total_words + self.smoothing * vocab_size)
-                score += math.log(smoothed_prob)
+                for word in words:
+                    word_count = self.word_counts[label].get(word, 0)
+                    total_words = self.total_words_per_class[label]
+                    
+                    smoothed_prob = (word_count + self.smoothing) / (total_words + self.smoothing * vocab_size)
+                    score += math.log(smoothed_prob)
+                
+                class_scores[label] = score
             
-            class_scores[label] = score
-        
-        if not class_scores:
+            if not class_scores:
+                return '未分类', {}
+            
+            max_score = max(class_scores.values())
+            exp_scores = {label: math.exp(score - max_score) for label, score in class_scores.items()}
+            total_exp = sum(exp_scores.values())
+            probabilities = {label: score / total_exp for label, score in exp_scores.items()}
+            
+            predicted_label = max(probabilities, key=probabilities.get)
+            return predicted_label, probabilities
+            
+        except Exception as e:
+            logger.error(f"预测分类失败: {str(e)}")
             return '未分类', {}
-        
-        max_score = max(class_scores.values())
-        exp_scores = {label: math.exp(score - max_score) for label, score in class_scores.items()}
-        total_exp = sum(exp_scores.values())
-        probabilities = {label: score / total_exp for label, score in exp_scores.items()}
-        
-        predicted_label = max(probabilities, key=probabilities.get)
-        return predicted_label, probabilities
 
 
 class KeywordClassifier:
     def __init__(self, keyword_rules: Dict[str, List[str]] = None, config_path: str = None):
-        self.config_path = config_path if config_path else get_config_path()
-        self.keyword_rules = self._load_config() if config_path or os.path.exists(self.config_path) else (keyword_rules if keyword_rules else DEFAULT_KEYWORD_RULES)
-        self.stop_words = STOP_WORDS
+        self.config_path = config_path
+        self.config = get_config(config_path)
+        self.stop_words = STOP_WORDS.union(self.config.get_stop_words())
+        
+        if keyword_rules:
+            self.keyword_rules = keyword_rules
+        else:
+            self.keyword_rules = self.config.get_categories()
+        
         self._build_keyword_index()
         self._train_naive_bayes()
-    
+        
+        logger.info(f"关键词分类器初始化完成: {len(self.keyword_rules)} 个分类")
+
     def _load_config(self) -> Dict[str, List[str]]:
         if not HAS_YAML:
-            print("警告: 未安装PyYAML，无法读取配置文件，使用默认关键词规则")
-            return DEFAULT_KEYWORD_RULES
+            logger.warning("未安装PyYAML，无法读取配置文件，使用默认关键词规则")
+            return self.config.get_categories()
         
-        config_path = Path(self.config_path)
-        if not config_path.exists():
-            return DEFAULT_KEYWORD_RULES
+        config_path = Path(self.config_path) if self.config_path else None
+        if config_path and not config_path.exists():
+            return self.config.get_categories()
         
         try:
-            with open(config_path, 'r', encoding='utf-8') as f:
-                config = yaml.safe_load(f)
+            if config_path:
+                with open(config_path, 'r', encoding='utf-8') as f:
+                    config = yaml.safe_load(f)
+                
+                if config and 'categories' in config:
+                    logger.info(f"从配置文件加载分类规则: {len(config['categories'])} 个分类")
+                    return config['categories']
             
-            if config and 'categories' in config:
-                return config['categories']
-            
-            return DEFAULT_KEYWORD_RULES
+            return self.config.get_categories()
         except Exception as e:
-            print(f"警告: 读取配置文件失败: {str(e)}，使用默认关键词规则")
-            return DEFAULT_KEYWORD_RULES
+            logger.error(f"读取配置文件失败: {str(e)}，使用默认关键词规则")
+            return self.config.get_categories()
     
     def _build_keyword_index(self):
         self.keyword_to_category = {}
@@ -175,6 +198,8 @@ class KeywordClassifier:
                         self.keyword_to_category[keyword_lower].append(category_lower)
                     
                     self.category_keywords[category_lower].append(keyword_lower)
+        
+        logger.debug(f"关键词索引构建完成: {len(self.keyword_to_category)} 个关键词映射")
     
     def _train_naive_bayes(self):
         self.nb_classifier = NaiveBayesClassifier(smoothing=1.0)
@@ -238,79 +263,91 @@ class KeywordClassifier:
         return tokens
     
     def classify_document(self, document: Dict) -> Tuple[str, List[str], Dict[str, float]]:
-        title = document.get('title', '')
-        file_path = document.get('file_path', '')
-        
-        content = self._read_document_content(file_path)
-        full_text = f"{title} {content}"
-        
-        tokens = self._tokenize_text(full_text)
-        
-        keyword_matches = defaultdict(int)
-        matched_keywords = []
-        
-        for token in tokens:
-            if token in self.keyword_to_category:
-                categories = self.keyword_to_category[token]
-                for category in categories:
-                    keyword_matches[category] += 2
-                if token not in matched_keywords:
-                    matched_keywords.append(token)
-        
-        for category, keywords in self.category_keywords.items():
-            for keyword in keywords:
-                if keyword in full_text.lower():
-                    keyword_matches[category] += 3
-        
-        doc_for_nb = {'words': tokens}
-        nb_predicted, nb_probabilities = self.nb_classifier.predict(doc_for_nb)
-        
-        combined_scores = {}
-        max_keyword_score = max(keyword_matches.values()) if keyword_matches else 1
-        
-        for category in self.category_keywords.keys():
-            keyword_score = keyword_matches.get(category, 0)
-            keyword_normalized = keyword_score / max_keyword_score if max_keyword_score > 0 else 0
+        try:
+            title = document.get('title', '')
+            file_path = document.get('file_path', '')
             
-            nb_score = nb_probabilities.get(category, 0.01)
+            content = self._read_document_content(file_path)
+            full_text = f"{title} {content}"
             
-            if keyword_score > 0:
-                combined_scores[category] = keyword_normalized * 0.7 + nb_score * 0.3
-            else:
-                combined_scores[category] = nb_score * 0.5
-        
-        if not combined_scores:
+            tokens = self._tokenize_text(full_text)
+            
+            keyword_matches = defaultdict(int)
+            matched_keywords = []
+            
+            for token in tokens:
+                if token in self.keyword_to_category:
+                    categories = self.keyword_to_category[token]
+                    for category in categories:
+                        keyword_matches[category] += 2
+                    if token not in matched_keywords:
+                        matched_keywords.append(token)
+            
+            for category, keywords in self.category_keywords.items():
+                for keyword in keywords:
+                    if keyword in full_text.lower():
+                        keyword_matches[category] += 3
+            
+            doc_for_nb = {'words': tokens}
+            nb_predicted, nb_probabilities = self.nb_classifier.predict(doc_for_nb)
+            
+            combined_scores = {}
+            max_keyword_score = max(keyword_matches.values()) if keyword_matches else 1
+            
+            for category in self.category_keywords.keys():
+                keyword_score = keyword_matches.get(category, 0)
+                keyword_normalized = keyword_score / max_keyword_score if max_keyword_score > 0 else 0
+                
+                nb_score = nb_probabilities.get(category, 0.01)
+                
+                if keyword_score > 0:
+                    combined_scores[category] = keyword_normalized * 0.7 + nb_score * 0.3
+                else:
+                    combined_scores[category] = nb_score * 0.5
+            
+            if not combined_scores:
+                return '未分类', [], {}
+            
+            primary_category = max(combined_scores, key=combined_scores.get)
+            
+            if combined_scores[primary_category] < 0.05:
+                primary_category = '未分类'
+            
+            tags = []
+            for token in tokens:
+                if token in self.keyword_to_category and token not in tags:
+                    tags.append(token)
+                    if len(tags) >= 10:
+                        break
+            
+            for category, score in sorted(combined_scores.items(), key=lambda x: x[1], reverse=True)[:3]:
+                if category not in tags and category != '未分类':
+                    tags.append(category)
+                    if len(tags) >= 10:
+                        break
+            
+            return primary_category, tags[:10], combined_scores
+            
+        except Exception as e:
+            logger.error(f"分类文档失败: {str(e)}")
             return '未分类', [], {}
-        
-        primary_category = max(combined_scores, key=combined_scores.get)
-        
-        if combined_scores[primary_category] < 0.05:
-            primary_category = '未分类'
-        
-        tags = []
-        for token in tokens:
-            if token in self.keyword_to_category and token not in tags:
-                tags.append(token)
-                if len(tags) >= 10:
-                    break
-        
-        for category, score in sorted(combined_scores.items(), key=lambda x: x[1], reverse=True)[:3]:
-            if category not in tags and category != '未分类':
-                tags.append(category)
-                if len(tags) >= 10:
-                    break
-        
-        return primary_category, tags[:10], combined_scores
     
     def classify_documents(self, documents: List[Dict]) -> List[Dict]:
         classified_docs = []
-        for doc in documents:
+        total = len(documents)
+        
+        for idx, doc in enumerate(documents, 1):
             category, tags, scores = self.classify_document(doc)
             doc_copy = doc.copy()
             doc_copy['category'] = category
             doc_copy['tags'] = tags
             doc_copy['classification_scores'] = scores
             classified_docs.append(doc_copy)
+            
+            if idx % 10 == 0 or idx == total:
+                logger.debug(f"分类进度: {idx}/{total}")
+        
+        logger.info(f"文档分类完成: {len(classified_docs)} 个文档")
         return classified_docs
     
     def _read_document_content(self, file_path: str) -> str:
@@ -327,18 +364,20 @@ class KeywordClassifier:
                 try:
                     with open(file_path, 'r', encoding='gbk') as f:
                         return f.read()
-                except:
-                    pass
-            except:
-                pass
+                except Exception as e:
+                    logger.warning(f"GBK编码读取失败 {file_path}: {str(e)}")
+            except Exception as e:
+                logger.error(f"读取文本文件失败 {file_path}: {str(e)}")
         
         elif file_ext == '.docx':
             try:
                 from docx import Document
                 doc = Document(file_path)
                 return '\n'.join([paragraph.text for paragraph in doc.paragraphs])
-            except:
-                pass
+            except ImportError:
+                logger.warning(f"未安装python-docx，无法读取docx文件: {file_path}")
+            except Exception as e:
+                logger.error(f"读取docx文件失败 {file_path}: {str(e)}")
         
         elif file_ext == '.pdf':
             try:
@@ -349,8 +388,10 @@ class KeywordClassifier:
                     for page in reader.pages:
                         content.append(page.extract_text())
                     return '\n'.join(content)
-            except:
-                pass
+            except ImportError:
+                logger.warning(f"未安装PyPDF2，无法读取pdf文件: {file_path}")
+            except Exception as e:
+                logger.error(f"读取pdf文件失败 {file_path}: {str(e)}")
         
         return ""
     
@@ -366,23 +407,29 @@ class KeywordClassifier:
         self.keyword_rules[category].extend(keywords)
         self._build_keyword_index()
         self._train_naive_bayes()
+        logger.info(f"已添加分类: {category}")
     
     def remove_category(self, category: str):
         if category in self.keyword_rules:
             del self.keyword_rules[category]
             self._build_keyword_index()
             self._train_naive_bayes()
+            logger.info(f"已移除分类: {category}")
     
     def update_category_keywords(self, category: str, keywords: List[str]):
         self.keyword_rules[category] = keywords
         self._build_keyword_index()
         self._train_naive_bayes()
+        logger.info(f"已更新分类关键词: {category}")
     
     def save_config(self, config_path: str = None):
         if not HAS_YAML:
             raise ImportError("请安装PyYAML以支持保存配置文件: pip install pyyaml")
         
         save_path = config_path if config_path else self.config_path
+        
+        if not save_path:
+            save_path = os.path.join(os.getcwd(), 'doc_indexer_config.yaml')
         
         config_dir = os.path.dirname(save_path)
         if config_dir and not os.path.exists(config_dir):
@@ -395,4 +442,5 @@ class KeywordClassifier:
         with open(save_path, 'w', encoding='utf-8') as f:
             yaml.dump(config, f, allow_unicode=True, default_flow_style=False)
         
+        logger.info(f"配置已保存到: {save_path}")
         return save_path

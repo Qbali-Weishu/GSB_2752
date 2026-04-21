@@ -3,12 +3,24 @@ import os
 from typing import List, Dict, Optional
 from datetime import datetime
 
-from .config import DEFAULT_OUTPUT_CONFIG
+from .config_manager import get_config, get_logger
+
+logger = get_logger('doc_indexer.indexer')
 
 
 class IndexGenerator:
-    def __init__(self, output_config: Dict = None):
-        self.output_config = output_config if output_config else DEFAULT_OUTPUT_CONFIG
+    def __init__(self, output_config: Dict = None, config_path: str = None):
+        self.config = get_config(config_path)
+        if output_config:
+            self.output_config = output_config
+        else:
+            self.output_config = self.config.get('output', {
+                'index_file': '稿件索引表.csv',
+                'stats_file': '产出统计报告.txt',
+                'encoding': 'utf-8',
+                'delimiter': ',',
+                'quotechar': '"'
+            })
 
     def generate_index(self, documents: List[Dict], output_path: str = None) -> str:
         if not documents:
@@ -19,11 +31,11 @@ class IndexGenerator:
         
         self._ensure_output_directory(output_path)
         
-        sorted_docs = sorted(documents, key=lambda x: x.get('create_date', datetime.min), reverse=True)
+        sorted_docs = sorted(documents, key=lambda x: x.get('modify_time', x.get('create_time', datetime.min)), reverse=True)
         
         fieldnames = [
             '序号', '文件名', '标题', '分类', '标签', '字数', 
-            '创建日期', '月份', '文件格式', '文件大小', '文件路径'
+            '创建日期', '修改日期', '月份', '文件格式', '文件大小', '文件路径'
         ]
         
         with open(output_path, 'w', newline='', encoding=self.output_config['encoding']) as csvfile:
@@ -38,8 +50,10 @@ class IndexGenerator:
             writer.writeheader()
             
             for idx, doc in enumerate(sorted_docs, 1):
-                create_date = doc.get('create_date')
-                create_date_str = create_date.strftime('%Y-%m-%d %H:%M:%S') if create_date else ''
+                create_time = doc.get('create_time')
+                modify_time = doc.get('modify_time')
+                create_time_str = create_time.strftime('%Y-%m-%d %H:%M:%S') if create_time else ''
+                modify_time_str = modify_time.strftime('%Y-%m-%d %H:%M:%S') if modify_time else ''
                 
                 row = {
                     '序号': idx,
@@ -48,7 +62,8 @@ class IndexGenerator:
                     '分类': doc.get('category', '未分类'),
                     '标签': ', '.join(doc.get('tags', [])),
                     '字数': doc.get('word_count', 0),
-                    '创建日期': create_date_str,
+                    '创建日期': create_time_str,
+                    '修改日期': modify_time_str,
                     '月份': doc.get('month', ''),
                     '文件格式': doc.get('file_ext', '').upper().lstrip('.'),
                     '文件大小': self._format_file_size(doc.get('size', 0)),
@@ -57,6 +72,7 @@ class IndexGenerator:
                 
                 writer.writerow(row)
         
+        logger.info(f"索引表已生成: {output_path}")
         return output_path
 
     def generate_excel_index(self, documents: List[Dict], output_path: str = None) -> str:
@@ -75,12 +91,14 @@ class IndexGenerator:
         except ImportError:
             raise ImportError("请安装 openpyxl 和 pandas 以支持Excel格式输出")
         
-        sorted_docs = sorted(documents, key=lambda x: x.get('create_date', datetime.min), reverse=True)
+        sorted_docs = sorted(documents, key=lambda x: x.get('modify_time', x.get('create_time', datetime.min)), reverse=True)
         
         data = []
         for idx, doc in enumerate(sorted_docs, 1):
-            create_date = doc.get('create_date')
-            create_date_str = create_date.strftime('%Y-%m-%d %H:%M:%S') if create_date else ''
+            create_time = doc.get('create_time')
+            modify_time = doc.get('modify_time')
+            create_time_str = create_time.strftime('%Y-%m-%d %H:%M:%S') if create_time else ''
+            modify_time_str = modify_time.strftime('%Y-%m-%d %H:%M:%S') if modify_time else ''
             
             data.append({
                 '序号': idx,
@@ -89,7 +107,8 @@ class IndexGenerator:
                 '分类': doc.get('category', '未分类'),
                 '标签': ', '.join(doc.get('tags', [])),
                 '字数': doc.get('word_count', 0),
-                '创建日期': create_date_str,
+                '创建日期': create_time_str,
+                '修改日期': modify_time_str,
                 '月份': doc.get('month', ''),
                 '文件格式': doc.get('file_ext', '').upper().lstrip('.'),
                 '文件大小': self._format_file_size(doc.get('size', 0)),
@@ -143,6 +162,7 @@ class IndexGenerator:
         
         wb.save(output_path)
         
+        logger.info(f"Excel索引表已生成: {output_path}")
         return output_path
 
     def _ensure_output_directory(self, file_path: str):

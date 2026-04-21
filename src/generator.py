@@ -198,7 +198,7 @@ class DocumentGenerator:
         
         file_ext = random.choice(['.txt', '.md'])
         filename = f"{title}{file_ext}"
-        file_path = os.path.join(output_dir, filename)
+        file_path = os.path.abspath(os.path.join(output_dir, filename))
         
         with open(file_path, 'w', encoding='utf-8') as f:
             if file_ext == '.md':

@@ -3,12 +3,24 @@ from typing import List, Dict, Optional, Tuple
 from datetime import datetime
 from collections import defaultdict
 
-from .config import DEFAULT_OUTPUT_CONFIG
+from .config_manager import get_config, get_logger
+
+logger = get_logger('doc_indexer.statistics')
 
 
 class StatisticsReporter:
-    def __init__(self, output_config: Dict = None):
-        self.output_config = output_config if output_config else DEFAULT_OUTPUT_CONFIG
+    def __init__(self, output_config: Dict = None, config_path: str = None):
+        self.config = get_config(config_path)
+        if output_config:
+            self.output_config = output_config
+        else:
+            self.output_config = self.config.get('output', {
+                'index_file': '稿件索引表.csv',
+                'stats_file': '产出统计报告.txt',
+                'encoding': 'utf-8',
+                'delimiter': ',',
+                'quotechar': '"'
+            })
 
     def generate_statistics(self, documents: List[Dict], output_path: str = None) -> str:
         if not documents:
