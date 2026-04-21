@@ -39,7 +39,7 @@ class DocumentScanner:
             
             title = self._extract_title(file_path, filename)
             word_count = self._count_words(file_path, file_ext)
-            create_date = self._get_create_date(file_path)
+            modify_date = self._get_modify_date(file_path)
             
             return {
                 'file_path': file_path,
@@ -47,8 +47,8 @@ class DocumentScanner:
                 'file_ext': file_ext,
                 'title': title,
                 'word_count': word_count,
-                'create_date': create_date,
-                'month': create_date.strftime('%Y-%m') if create_date else None,
+                'create_date': modify_date,
+                'month': modify_date.strftime('%Y-%m') if modify_date else None,
                 'size': os.path.getsize(file_path)
             }
         except Exception as e:
@@ -82,14 +82,31 @@ class DocumentScanner:
             if not content:
                 return 0
             
-            chinese_chars = len(re.findall(r'[\u4e00-\u9fff]', content))
-            english_words = len(re.findall(r'[a-zA-Z]+', content))
-            numbers = len(re.findall(r'\d+', content))
-            
-            total = chinese_chars + english_words + numbers
-            return max(total, 0)
+            return self._count_words_in_content(content)
         except:
             return 0
+
+    def _count_words_in_content(self, content: str) -> int:
+        if not content:
+            return 0
+        
+        count = 0
+        in_english = False
+        
+        for char in content:
+            if '\u4e00' <= char <= '\u9fff':
+                count += 1
+                in_english = False
+            elif char.isalpha():
+                if not in_english:
+                    count += 1
+                    in_english = True
+            elif char.isdigit():
+                continue
+            else:
+                in_english = False
+        
+        return count
 
     def _read_file_content(self, file_path: str) -> str:
         file_ext = os.path.splitext(file_path)[1].lower()
@@ -142,17 +159,9 @@ class DocumentScanner:
         
         return ""
 
-    def _get_create_date(self, file_path: str) -> Optional[datetime]:
+    def _get_modify_date(self, file_path: str) -> Optional[datetime]:
         try:
-            if os.name == 'nt':
-                timestamp = os.path.getctime(file_path)
-            else:
-                stat = os.stat(file_path)
-                try:
-                    timestamp = stat.st_birthtime
-                except AttributeError:
-                    timestamp = stat.st_mtime
-            
+            timestamp = os.path.getmtime(file_path)
             return datetime.fromtimestamp(timestamp)
         except:
             return None
