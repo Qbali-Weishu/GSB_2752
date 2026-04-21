@@ -267,7 +267,10 @@ class KeywordClassifier:
             title = document.get('title', '')
             file_path = document.get('file_path', '')
             
-            content = self._read_document_content(file_path)
+            content = document.get('content', '')
+            if not content:
+                content = self._read_document_content(file_path)
+            
             full_text = f"{title} {content}"
             
             tokens = self._tokenize_text(full_text)

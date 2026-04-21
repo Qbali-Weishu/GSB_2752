@@ -1,5 +1,6 @@
 import os
 import re
+import hashlib
 from datetime import datetime
 from typing import List, Dict, Optional, Tuple
 from pathlib import Path
@@ -117,12 +118,37 @@ class DocumentScanner:
         
         return doc_info
 
+    def _compute_content_hash(self, content: str) -> str:
+        if not content:
+            return ''
+        return hashlib.md5(content.encode('utf-8')).hexdigest()
+
+    def _extract_document_id(self, content: str) -> Optional[str]:
+        patterns = [
+            r'\[DOC_ID:\s*([a-zA-Z0-9_-]+)\]',
+            r'doc_id:\s*([a-zA-Z0-9_-]+)',
+            r'DOCUMENT_ID:\s*([a-zA-Z0-9_-]+)',
+            r'<!--\s*doc_id:\s*([a-zA-Z0-9_-]+)\s*-->',
+            r'#\s*DOC_ID:\s*([a-zA-Z0-9_-]+)',
+        ]
+        
+        for pattern in patterns:
+            match = re.search(pattern, content, re.IGNORECASE)
+            if match:
+                return match.group(1)
+        
+        return None
+
     def _extract_document_info(self, file_path: str, filename: str) -> Optional[Dict]:
         try:
             file_ext = os.path.splitext(filename)[1].lower()
             
-            title = self._extract_title(file_path, filename)
-            word_count = self._count_words(file_path, file_ext)
+            content = self._read_file_content(file_path)
+            content_hash = self._compute_content_hash(content)
+            doc_id = self._extract_document_id(content)
+            
+            title = self._extract_title_from_content(content, filename)
+            word_count = self._count_words_in_content(content)
             create_time, modify_time = self._get_file_times(file_path)
             
             doc_info = {
@@ -134,15 +160,35 @@ class DocumentScanner:
                 'create_time': create_time,
                 'modify_time': modify_time,
                 'month': modify_time.strftime('%Y-%m') if modify_time else None,
-                'size': os.path.getsize(file_path)
+                'size': os.path.getsize(file_path),
+                'content': content,
+                'content_hash': content_hash,
+                'doc_id': doc_id,
             }
             
-            logger.debug(f"提取文档信息: {filename} - 字数: {word_count}")
+            logger.debug(f"提取文档信息: {filename} - 字数: {word_count}, 内容哈希: {content_hash[:12]}...")
             return doc_info
             
         except Exception as e:
             logger.error(f"提取文档信息失败 {file_path}: {str(e)}")
             return None
+
+    def _extract_title_from_content(self, content: str, filename: str) -> str:
+        base_name = os.path.splitext(filename)[0]
+        
+        if base_name and base_name.strip():
+            return base_name.strip()
+        
+        if content:
+            lines = content.split('\n')
+            for line in lines:
+                line = line.strip()
+                if line:
+                    clean_line = re.sub(r'^#+\s*', '', line)
+                    if clean_line:
+                        return clean_line[:100]
+        
+        return base_name if base_name else "未命名文档"
 
     def _extract_title(self, file_path: str, filename: str) -> str:
         base_name = os.path.splitext(filename)[0]

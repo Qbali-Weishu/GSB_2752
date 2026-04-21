@@ -1,7 +1,9 @@
 import os
 import random
 import re
-from typing import List, Dict, Optional
+import uuid
+import hashlib
+from typing import List, Dict, Optional, Tuple
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -12,6 +14,7 @@ class DocumentGenerator:
     def __init__(self, config: Dict = None):
         self.config = config if config else DEFAULT_GENERATOR_CONFIG
         self.generated_docs = []
+        self._doc_id_map = {}
 
         self.category_specific_sentences = {
             '技术文档': [
@@ -177,6 +180,9 @@ class DocumentGenerator:
         name = re.sub(r'[_\s]+', '_', name)
         return name.strip('_')
 
+    def _generate_doc_id(self) -> str:
+        return f"DOC_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
+
     def _generate_single_document(
         self, 
         output_dir: str, 
@@ -194,7 +200,11 @@ class DocumentGenerator:
         max_words = self.config.get('max_word_count', 2000)
         target_word_count = random.randint(min_words, max_words)
         
+        doc_id = self._generate_doc_id()
+        
         content = self._generate_content(category, keywords, target_word_count)
+        
+        doc_id_comment = f"[DOC_ID: {doc_id}]\n\n"
         
         file_ext = random.choice(['.txt', '.md'])
         filename = f"{title}{file_ext}"
@@ -203,6 +213,7 @@ class DocumentGenerator:
         with open(file_path, 'w', encoding='utf-8') as f:
             if file_ext == '.md':
                 f.write(f"# {title}\n\n")
+            f.write(doc_id_comment)
             f.write(content)
         
         date_range = self.config.get('date_range', {
@@ -218,7 +229,10 @@ class DocumentGenerator:
         
         word_count = self._count_words(content)
         
-        return {
+        full_content = doc_id_comment + content
+        content_hash = hashlib.md5(full_content.encode('utf-8')).hexdigest()
+        
+        doc_info = {
             'file_path': file_path,
             'filename': filename,
             'file_ext': file_ext,
@@ -227,8 +241,14 @@ class DocumentGenerator:
             'create_date': create_date,
             'month': create_date.strftime('%Y-%m'),
             'expected_category': category,
-            'expected_keywords': keywords[:5] if keywords else []
+            'expected_keywords': keywords[:5] if keywords else [],
+            'doc_id': doc_id,
+            'content_hash': content_hash,
         }
+        
+        self._doc_id_map[doc_id] = doc_info
+        
+        return doc_info
 
     def _generate_content(
         self, 
@@ -329,22 +349,56 @@ class DocumentGenerator:
     def get_generated_count(self) -> int:
         return len(self.generated_docs)
 
+    def _find_generated_doc(self, scanned_doc: Dict) -> Optional[Dict]:
+        doc_id = scanned_doc.get('doc_id')
+        if doc_id and doc_id in self._doc_id_map:
+            return self._doc_id_map[doc_id]
+        
+        content_hash = scanned_doc.get('content_hash')
+        if content_hash:
+            for gen_doc in self.generated_docs:
+                if gen_doc.get('content_hash') == content_hash:
+                    return gen_doc
+        
+        file_path = scanned_doc.get('file_path')
+        for gen_doc in self.generated_docs:
+            if gen_doc.get('file_path') == file_path:
+                return gen_doc
+        
+        filename = scanned_doc.get('filename')
+        for gen_doc in self.generated_docs:
+            if gen_doc.get('filename') == filename:
+                return gen_doc
+        
+        return None
+
     def verify_generation(self, scanned_docs: List[Dict]) -> Dict:
         verification_results = {
             'total_generated': len(self.generated_docs),
             'total_scanned': len(scanned_docs),
+            'matched_by_doc_id': 0,
+            'matched_by_hash': 0,
+            'matched_by_path': 0,
+            'matched_by_filename': 0,
             'word_count_accuracy': [],
             'category_accuracy': [],
             'issues': []
         }
         
-        generated_map = {doc['file_path']: doc for doc in self.generated_docs}
-        
         for scanned_doc in scanned_docs:
-            file_path = scanned_doc.get('file_path')
+            file_path = scanned_doc.get('file_path', 'unknown')
             
-            if file_path in generated_map:
-                generated_doc = generated_map[file_path]
+            generated_doc = self._find_generated_doc(scanned_doc)
+            
+            if generated_doc:
+                if scanned_doc.get('doc_id') and generated_doc.get('doc_id') == scanned_doc.get('doc_id'):
+                    verification_results['matched_by_doc_id'] += 1
+                elif scanned_doc.get('content_hash') and generated_doc.get('content_hash') == scanned_doc.get('content_hash'):
+                    verification_results['matched_by_hash'] += 1
+                elif generated_doc.get('file_path') == file_path:
+                    verification_results['matched_by_path'] += 1
+                else:
+                    verification_results['matched_by_filename'] += 1
                 
                 expected_words = generated_doc.get('word_count', 0)
                 actual_words = scanned_doc.get('word_count', 0)
@@ -356,6 +410,7 @@ class DocumentGenerator:
                     if word_accuracy < 80:
                         verification_results['issues'].append({
                             'file': file_path,
+                            'doc_id': scanned_doc.get('doc_id'),
                             'type': 'word_count_mismatch',
                             'expected': expected_words,
                             'actual': actual_words,
@@ -372,6 +427,7 @@ class DocumentGenerator:
                     if not category_correct:
                         verification_results['issues'].append({
                             'file': file_path,
+                            'doc_id': scanned_doc.get('doc_id'),
                             'type': 'category_mismatch',
                             'expected': expected_category,
                             'actual': actual_category
@@ -390,5 +446,12 @@ class DocumentGenerator:
             ) / len(verification_results['category_accuracy']) * 100
         else:
             verification_results['category_accuracy_rate'] = 0
+        
+        verification_results['total_matched'] = (
+            verification_results['matched_by_doc_id'] +
+            verification_results['matched_by_hash'] +
+            verification_results['matched_by_path'] +
+            verification_results['matched_by_filename']
+        )
         
         return verification_results

@@ -5,13 +5,17 @@ from datetime import datetime
 from typing import Dict, List, Optional, Any, Tuple
 from pathlib import Path
 
-from .config_manager import get_logger
+from .config_manager import get_logger, get_config, ConfigurationManager
 
 logger = get_logger('doc_indexer.cache')
 
+ALGORITHM_VERSION = '2.0.0'
+
 
 class CacheManager:
-    def __init__(self, cache_dir: Optional[str] = None, cache_file: Optional[str] = None):
+    def __init__(self, cache_dir: Optional[str] = None, cache_file: Optional[str] = None, config: Optional[ConfigurationManager] = None):
+        self.config = config or get_config()
+        
         if cache_file:
             self.cache_file = cache_file
         else:
@@ -24,6 +28,41 @@ class CacheManager:
         
         self._ensure_cache_dir()
         self._cache_data = self._load_cache()
+        
+        self._check_version_compatibility()
+
+    def _compute_config_hash(self) -> str:
+        categories = self.config.get_categories()
+        stop_words = self.config.get_stop_words()
+        
+        config_str = json.dumps({
+            'categories': categories,
+            'stop_words': sorted(list(stop_words)),
+            'supported_extensions': self.config.get_supported_extensions(),
+        }, ensure_ascii=True, sort_keys=True)
+        
+        return hashlib.md5(config_str.encode('utf-8')).hexdigest()
+
+    def _check_version_compatibility(self):
+        cached_alg_version = self._cache_data.get('algorithm_version', '')
+        cached_config_hash = self._cache_data.get('config_hash', '')
+        
+        current_alg_version = ALGORITHM_VERSION
+        current_config_hash = self._compute_config_hash()
+        
+        if cached_alg_version != current_alg_version:
+            logger.info(f"算法版本不匹配: 缓存版本={cached_alg_version}, 当前版本={current_alg_version}")
+            logger.info("自动清空缓存...")
+            self.clear_cache()
+            return
+        
+        if cached_config_hash != current_config_hash:
+            logger.info(f"配置版本不匹配: 配置已更改")
+            logger.info("自动清空缓存...")
+            self.clear_cache()
+            return
+        
+        logger.info(f"缓存版本检查通过: 算法版本={current_alg_version}, 配置哈希={current_config_hash[:12]}...")
 
     def _ensure_cache_dir(self):
         cache_dir = os.path.dirname(self.cache_file)
@@ -31,19 +70,24 @@ class CacheManager:
             os.makedirs(cache_dir, exist_ok=True)
             logger.info(f"创建缓存目录: {cache_dir}")
 
+    def _create_empty_cache(self) -> Dict[str, Any]:
+        return {
+            'version': '1.0',
+            'algorithm_version': ALGORITHM_VERSION,
+            'config_hash': self._compute_config_hash(),
+            'created_at': datetime.now().isoformat(),
+            'updated_at': datetime.now().isoformat(),
+            'files': {},
+            'stats': {
+                'total_scanned': 0,
+                'total_cached': 0,
+                'last_scan_time': None
+            }
+        }
+
     def _load_cache(self) -> Dict[str, Any]:
         if not os.path.exists(self.cache_file):
-            return {
-                'version': '1.0',
-                'created_at': datetime.now().isoformat(),
-                'updated_at': datetime.now().isoformat(),
-                'files': {},
-                'stats': {
-                    'total_scanned': 0,
-                    'total_cached': 0,
-                    'last_scan_time': None
-                }
-            }
+            return self._create_empty_cache()
         
         try:
             with open(self.cache_file, 'r', encoding='utf-8') as f:
@@ -63,17 +107,7 @@ class CacheManager:
             
         except Exception as e:
             logger.warning(f"加载缓存失败，使用空缓存: {str(e)}")
-            return {
-                'version': '1.0',
-                'created_at': datetime.now().isoformat(),
-                'updated_at': datetime.now().isoformat(),
-                'files': {},
-                'stats': {
-                    'total_scanned': 0,
-                    'total_cached': 0,
-                    'last_scan_time': None
-                }
-            }
+            return self._create_empty_cache()
 
     def _serialize_datetime(self, data: Any) -> Any:
         if isinstance(data, datetime):
@@ -101,6 +135,8 @@ class CacheManager:
     def _save_cache(self):
         try:
             self._cache_data['updated_at'] = datetime.now().isoformat()
+            self._cache_data['algorithm_version'] = ALGORITHM_VERSION
+            self._cache_data['config_hash'] = self._compute_config_hash()
             
             serialized_data = self._serialize_datetime(self._cache_data)
             
